@@ -15,6 +15,18 @@ inputs:
 runs:
   using: composite
   steps:
+    # Cowlib 2.23 uses syntax unavailable by default on OTP 25. Cowboy's test dependency can also pull
+    # in an older Cowlib missing functions used by Gun. Align both in CI only.
+    - name: Use compatible HTTP dependencies for the OTP matrix
+      shell: bash
+      run: |
+        cat >> rebar.config <<'EOF'
+        {overrides, [
+            {override, shotgun, [{deps, [{gun, "2.5.0"}]}]},
+            {override, gun, [{deps, [{cowlib, "2.19.0"}]}]},
+            {override, cowboy, [{deps, [{cowlib, "2.19.0"}, {ranch, "1.8.0"}]}]}
+        ]}.
+        EOF
     - run: make compile
       shell: bash
     - uses: supercharge/redis-github-action@bc274cb7238cd63a45029db04ee48c07a72609fd
