@@ -18,6 +18,9 @@
     add_flag_eval_events_flush_no_track/1,
     add_flag_eval_events_with_debug/1,
     add_flag_eval_events_with_debug_track_events/1,
+    omit_anonymous_before_indexing/1,
+    omit_anonymous_from_identify/1,
+    omit_all_anonymous_contexts/1,
     add_identify_events/1,
     add_custom_events/1,
     add_custom_events_redacts_anonymous_context/1,
@@ -41,6 +44,9 @@ all() ->
         add_flag_eval_events_flush_with_track_experimentation_fallthrough,
         add_flag_eval_events_flush_no_track,
         add_flag_eval_events_with_debug,
+        omit_anonymous_before_indexing,
+        omit_anonymous_from_identify,
+        omit_all_anonymous_contexts,
         add_identify_events,
         add_custom_events,
         add_custom_events_redacts_anonymous_context,
@@ -60,6 +66,7 @@ init_per_suite(Config) ->
         polling_update_requestor => ldclient_update_requestor_test
     },
     ldclient:start_instance("", Options),
+    ldclient:start_instance("", omit, Options#{omit_anonymous_contexts => true}),
     Another1Options = Options#{
         events_capacity => 2,
         events_flush_interval => 1000
@@ -734,6 +741,53 @@ add_flag_eval_events_with_debug_track_events(_) ->
             <<"contextKeys">> := #{<<"user">> := <<"12345-debug">>}
         }
     ] = ActualEvents.
+
+anonymous_request(Key) ->
+    ldclient_context:new_from_map(#{kind => <<"request">>, key => Key, anonymous => true}).
+
+omit_anonymous_before_indexing(_) ->
+    Account = ldclient_context:new(<<"a">>, <<"account">>),
+    Flag = ldclient_flag:new(get_simple_flag_track()),
+    Events = [ldclient_event:new_flag_eval(0, true, false,
+        ldclient_context:new_multi_from([Account, anonymous_request(Key)]), target_match, Flag)
+        || Key <- [<<"req-1">>, <<"req-2">>]],
+    {Actual, _} = send_await_events(Events, #{flush => true}, omit),
+    [
+        #{<<"kind">> := <<"summary">>, <<"features">> := #{<<"abc">> := #{
+            <<"counters">> := [#{<<"count">> := 2}], <<"contextKinds">> := Kinds}}},
+        #{<<"kind">> := <<"index">>, <<"context">> := Indexed},
+        #{<<"kind">> := <<"feature">>, <<"context">> := #{<<"request">> := #{<<"key">> := <<"req-1">>}}},
+        #{<<"kind">> := <<"feature">>, <<"context">> := #{<<"request">> := #{<<"key">> := <<"req-2">>}}}
+    ] = Actual,
+    [<<"account">>, <<"request">>] = lists:sort(Kinds),
+    #{<<"kind">> := <<"account">>, <<"key">> := <<"a">>} = Indexed,
+    false = maps:is_key(<<"request">>, Indexed).
+
+omit_anonymous_from_identify(_) ->
+    Account = ldclient_context:new(<<"b">>, <<"account">>),
+    Site = ldclient_context:new(<<"us1">>, <<"site">>),
+    First = ldclient_context:new_multi_from([Account, Site, anonymous_request(<<"req-3">>)]),
+    Second = ldclient_context:new_multi_from([Account, Site, anonymous_request(<<"req-4">>)]),
+    Events = [ldclient_event:new_identify(First), ldclient_event:new_custom(<<"click">>, Second, undefined)],
+    {Actual, _} = send_await_events(Events, #{flush => true}, omit),
+    %% The identify must prime the filtered cache key so the custom event needs no index.
+    [
+        #{<<"kind">> := <<"identify">>, <<"context">> := Identified},
+        #{<<"kind">> := <<"custom">>, <<"context">> := #{<<"request">> := #{<<"key">> := <<"req-4">>}}}
+    ] = Actual,
+    #{<<"kind">> := <<"multi">>, <<"account">> := #{<<"key">> := <<"b">>},
+        <<"site">> := #{<<"key">> := <<"us1">>}} = Identified,
+    false = maps:is_key(<<"request">>, Identified).
+
+omit_all_anonymous_contexts(_) ->
+    Single = anonymous_request(<<"req-5">>),
+    Multi = ldclient_context:new_multi_from([Single, ldclient_context:set(anonymous, true,
+        ldclient_context:new(<<"m">>, <<"message">>))]),
+    Events = [ldclient_event:new_custom(<<"one">>, Single, undefined),
+              ldclient_event:new_custom(<<"two">>, Multi, undefined),
+              ldclient_event:new_identify(Single), ldclient_event:new_identify(Multi)],
+    {Actual, _} = send_await_events(Events, #{flush => true}, omit),
+    [#{<<"kind">> := <<"custom">>}, #{<<"kind">> := <<"custom">>}] = Actual.
 
 add_identify_events(_) ->
     Event1 = ldclient_event:new_identify(ldclient_context:new_from_user(

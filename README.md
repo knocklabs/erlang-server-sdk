@@ -16,6 +16,22 @@ This version of the LaunchDarkly SDK is compatible with Erlang/OTP 24 or higher.
 
 Refer to the [SDK reference guide](https://docs.launchdarkly.com/sdk/server-side/erlang) for instructions on getting started with using the SDK.
 
+## Omit anonymous contexts from index and identify events
+
+Set `omit_anonymous_contexts` to `true` when starting an SDK instance (default: `false`):
+
+```erlang
+ldclient:start_instance(SdkKey, #{omit_anonymous_contexts => true}).
+```
+
+The SDK removes anonymous contexts before deduplicating index events and sending
+index or identify events. If all contexts are anonymous, it skips those events.
+For example, an account paired with a different anonymous request on every
+evaluation is indexed by the account alone.
+
+Flag targeting, percentage rollouts, and summary counts are unchanged. Feature,
+debug, and custom events can still include anonymous context keys.
+
 ## Learn more
 
 Read our [documentation](http://docs.launchdarkly.com) for in-depth instructions on configuring and using LaunchDarkly. You can also head straight to the [complete reference guide for this SDK](https://docs.launchdarkly.com/sdk/server-side/erlang).
