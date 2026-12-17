@@ -40,7 +40,8 @@
     enable_diagnostics => true | false | undefined, %% Not supported
     all_attributes_private => true | false | undefined,
     global_private_attributes => [any()] | undefined,
-    flush_interval_ms => pos_integer() | undefined
+    flush_interval_ms => pos_integer() | undefined,
+    omit_anonymous_contexts => boolean() | undefined
 }.
 
 -type sdk_config_tags_params() :: #{
@@ -126,13 +127,15 @@ parse_config_events_params(#{<<"events">> := EventParams} = _Params) when EventP
     AllAttributesPrivate = map_get_null_default(<<"allAttributesPrivate">>, EventParams, undefined),
     GlobalPrivateAttributes = map_get_null_default(<<"globalPrivateAttributes">>, EventParams, undefined),
     FlushIntervalMS = map_get_null_default(<<"flushIntervalMs">>, EventParams, undefined),
+    OmitAnonymousContexts = map_get_null_default(<<"omitAnonymousContexts">>, EventParams, undefined),
     #{
         base_uri => BaseUri,
         capacity => Capacity,
         enable_diagnostics => EnableDiagnostics,
         all_attributes_private => AllAttributesPrivate,
         global_private_attributes => GlobalPrivateAttributes,
-        flush_interval_ms => FlushIntervalMS
+        flush_interval_ms => FlushIntervalMS,
+        omit_anonymous_contexts => OmitAnonymousContexts
     };
 parse_config_events_params(_Params) ->
     #{
@@ -141,7 +144,8 @@ parse_config_events_params(_Params) ->
         enable_diagnostics => undefined,
         all_attributes_private => undefined,
         global_private_attributes => undefined,
-        flush_interval_ms => undefined
+        flush_interval_ms => undefined,
+        omit_anonymous_contexts => undefined
     }.
 
 parse_config_tls_params(#{<<"tls">> := TlsParams} = _Params) when is_map(TlsParams) ->
@@ -161,7 +165,8 @@ to_ldclient_options(Configuration) ->
     WithEventsCapacity = add_events_capacity(Configuration, WithStreamUri),
     WithPrivateAttributes = add_private_attributes(Configuration, WithEventsCapacity),
     WithFlushInterval = add_events_flush_interval(Configuration, WithPrivateAttributes),
-    WithStreamRetryDelay = add_stream_retry_delay(Configuration, WithFlushInterval),
+    WithOmitAnonymous = add_omit_anonymous_contexts(Configuration, WithFlushInterval),
+    WithStreamRetryDelay = add_stream_retry_delay(Configuration, WithOmitAnonymous),
     WithTags = add_tags_config(Configuration, WithStreamRetryDelay),
     WithPollingUri = add_polling_uri(Configuration, WithTags),
     WithPollingInterval = add_poll_interval(Configuration, WithPollingUri),
@@ -232,6 +237,13 @@ add_events_flush_interval(#{events := #{
 }} = _SdkConfigParams, Options) when is_number(FlushInterval) ->
     Options#{events_flush_interval => FlushInterval};
 add_events_flush_interval(_SdkConfigParams, Options) -> Options.
+
+-spec add_omit_anonymous_contexts(Configuration :: sdk_config_params(), Options :: map()) -> map().
+add_omit_anonymous_contexts(#{events := #{
+    omit_anonymous_contexts := OmitAnonymousContexts
+}} = _SdkConfigParams, Options) when is_boolean(OmitAnonymousContexts) ->
+    Options#{omit_anonymous_contexts => OmitAnonymousContexts};
+add_omit_anonymous_contexts(_SdkConfigParams, Options) -> Options.
 
 -spec add_tags_config(Configuration :: sdk_config_params(), Options :: map()) -> map().
 add_tags_config(Config, Options) ->

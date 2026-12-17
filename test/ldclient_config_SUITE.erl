@@ -21,7 +21,8 @@
     tls_with_ca_certfile_options/1,
     tls_basic_linux_options/1,
     with_tls_revocation/1,
-    app_info_options/1
+    app_info_options/1,
+    omit_anonymous_contexts_options/1
 ]).
 
 %%====================================================================
@@ -40,7 +41,8 @@ all() ->
         tls_with_ca_certfile_options,
         tls_basic_linux_options,
         with_tls_revocation,
-        app_info_options
+        app_info_options,
+        omit_anonymous_contexts_options
     ].
 
 init_per_suite(Config) ->
@@ -194,3 +196,14 @@ app_info_options(_) ->
     #{application := #{version := <<"the-version">>, id := MaxLengthId}} = ldclient_config:parse_options("sdk-key",
         #{application => #{version => <<"the-version">>,
         id => MaxLengthId}}).
+
+omit_anonymous_contexts_options(_) ->
+    #{omit_anonymous_contexts := false} = ldclient_config:parse_options("sdk-key", #{}),
+    #{omit_anonymous_contexts := true} =
+        ldclient_config:parse_options("sdk-key", #{omit_anonymous_contexts => true}),
+    #{omit_anonymous_contexts := false} =
+        ldclient_config:parse_options("sdk-key", #{omit_anonymous_contexts => false}),
+    %% Non-boolean values fall back to the default instead of reaching the event server.
+    [#{omit_anonymous_contexts := false} = ldclient_config:parse_options("sdk-key", #{omit_anonymous_contexts => V})
+        || V <- ["true", <<"true">>, 1, undefined]],
+    ok.

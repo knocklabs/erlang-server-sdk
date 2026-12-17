@@ -177,7 +177,8 @@ parse_options(SdkKey, Options) when is_list(SdkKey), is_map(Options) ->
     EventsFlushInterval = maps:get(events_flush_interval, Options, ?DEFAULT_EVENTS_FLUSH_INTERVAL),
     EventsDispatcher = maps:get(events_dispatcher, Options, ?DEFAULT_EVENTS_DISPATCHER),
     ContextKeysCapacity = maps:get(context_keys_capacity, Options, ?DEFAULT_CONTEXT_KEYS_CAPACITY),
-    OmitAnonymousContexts = maps:get(omit_anonymous_contexts, Options, ?DEFAULT_OMIT_ANONYMOUS_CONTEXTS),
+    OmitAnonymousContexts = parse_omit_anonymous_contexts(
+        maps:get(omit_anonymous_contexts, Options, ?DEFAULT_OMIT_ANONYMOUS_CONTEXTS)),
     PrivateAttributes = maps:get(private_attributes, Options, ?DEFAULT_PRIVATE_ATTRIBUTES),
     Stream = maps:get(stream, Options, ?DEFAULT_STREAM),
     PollingUpdateRequestor = maps:get(polling_update_requestor, Options, ?DEFAULT_POLLING_UPDATE_REQUESTOR),
@@ -382,6 +383,14 @@ set_valid_tag(Key, Value, MapOrUndefined) ->
             " be 64 characters or less, and cannot be an empty string.", [Key]),
             MapOrUndefined
     end.
+
+%% The event server only handles booleans, so fall back to the default instead of crashing on every event.
+-spec parse_omit_anonymous_contexts(Value :: term()) -> boolean().
+parse_omit_anonymous_contexts(Value) when is_boolean(Value) -> Value;
+parse_omit_anonymous_contexts(Value) ->
+    error_logger:warning_msg("omit_anonymous_contexts must be true or false, got ~p. Using the default, ~p.",
+        [Value, ?DEFAULT_OMIT_ANONYMOUS_CONTEXTS]),
+    ?DEFAULT_OMIT_ANONYMOUS_CONTEXTS.
 
 -spec parse_http_options(HttpOptionsMap :: map()) -> http_options().
 parse_http_options(undefined) -> parse_http_options(#{});
