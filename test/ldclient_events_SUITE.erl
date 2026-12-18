@@ -18,6 +18,13 @@
     add_flag_eval_events_flush_no_track/1,
     add_flag_eval_events_with_debug/1,
     add_flag_eval_events_with_debug_track_events/1,
+    omit_anonymous_before_indexing/1,
+    omit_anonymous_from_identify/1,
+    omit_all_anonymous_contexts/1,
+    omit_anonymous_disabled_by_default/1,
+    omit_anonymous_keeps_feature_and_summary/1,
+    omit_anonymous_keeps_non_anonymous/1,
+    omit_anonymous_invalid_option_uses_default/1,
     add_identify_events/1,
     add_custom_events/1,
     add_custom_events_redacts_anonymous_context/1,
@@ -41,6 +48,13 @@ all() ->
         add_flag_eval_events_flush_with_track_experimentation_fallthrough,
         add_flag_eval_events_flush_no_track,
         add_flag_eval_events_with_debug,
+        omit_anonymous_before_indexing,
+        omit_anonymous_from_identify,
+        omit_all_anonymous_contexts,
+        omit_anonymous_disabled_by_default,
+        omit_anonymous_keeps_feature_and_summary,
+        omit_anonymous_keeps_non_anonymous,
+        omit_anonymous_invalid_option_uses_default,
         add_identify_events,
         add_custom_events,
         add_custom_events_redacts_anonymous_context,
@@ -60,6 +74,8 @@ init_per_suite(Config) ->
         polling_update_requestor => ldclient_update_requestor_test
     },
     ldclient:start_instance("", Options),
+    ldclient:start_instance("", omit, Options#{omit_anonymous_contexts => true}),
+    ldclient:start_instance("", omit_invalid, Options#{omit_anonymous_contexts => "true"}),
     Another1Options = Options#{
         events_capacity => 2,
         events_flush_interval => 1000
@@ -734,6 +750,101 @@ add_flag_eval_events_with_debug_track_events(_) ->
             <<"contextKeys">> := #{<<"user">> := <<"12345-debug">>}
         }
     ] = ActualEvents.
+
+anonymous_request(Key) ->
+    ldclient_context:new_from_map(#{kind => <<"request">>, key => Key, anonymous => true}).
+
+omit_anonymous_before_indexing(_) ->
+    Account = ldclient_context:new(<<"a">>, <<"account">>),
+    Flag = ldclient_flag:new(get_simple_flag_track()),
+    Events = [ldclient_event:new_flag_eval(0, true, false,
+        ldclient_context:new_multi_from([Account, anonymous_request(Key)]), target_match, Flag)
+        || Key <- [<<"req-1">>, <<"req-2">>]],
+    {Actual, _} = send_await_events(Events, #{flush => true}, omit),
+    [
+        #{<<"kind">> := <<"summary">>, <<"features">> := #{<<"abc">> := #{
+            <<"counters">> := [#{<<"count">> := 2}], <<"contextKinds">> := Kinds}}},
+        #{<<"kind">> := <<"index">>, <<"context">> := Indexed},
+        #{<<"kind">> := <<"feature">>, <<"context">> := #{<<"request">> := #{<<"key">> := <<"req-1">>}}},
+        #{<<"kind">> := <<"feature">>, <<"context">> := #{<<"request">> := #{<<"key">> := <<"req-2">>}}}
+    ] = Actual,
+    [<<"account">>, <<"request">>] = lists:sort(Kinds),
+    #{<<"kind">> := <<"account">>, <<"key">> := <<"a">>} = Indexed,
+    false = maps:is_key(<<"request">>, Indexed).
+
+omit_anonymous_from_identify(_) ->
+    Account = ldclient_context:new(<<"b">>, <<"account">>),
+    Site = ldclient_context:new(<<"us1">>, <<"site">>),
+    First = ldclient_context:new_multi_from([Account, Site, anonymous_request(<<"req-3">>)]),
+    Second = ldclient_context:new_multi_from([Account, Site, anonymous_request(<<"req-4">>)]),
+    Events = [ldclient_event:new_identify(First), ldclient_event:new_custom(<<"click">>, Second, undefined)],
+    {Actual, _} = send_await_events(Events, #{flush => true}, omit),
+    %% The identify must prime the filtered cache key so the custom event needs no index.
+    [
+        #{<<"kind">> := <<"identify">>, <<"context">> := Identified},
+        #{<<"kind">> := <<"custom">>, <<"context">> := #{<<"request">> := #{<<"key">> := <<"req-4">>}}}
+    ] = Actual,
+    #{<<"kind">> := <<"multi">>, <<"account">> := #{<<"key">> := <<"b">>},
+        <<"site">> := #{<<"key">> := <<"us1">>}} = Identified,
+    false = maps:is_key(<<"request">>, Identified).
+
+omit_all_anonymous_contexts(_) ->
+    Single = anonymous_request(<<"req-5">>),
+    Multi = ldclient_context:new_multi_from([Single, ldclient_context:set(anonymous, true,
+        ldclient_context:new(<<"m">>, <<"message">>))]),
+    Events = [ldclient_event:new_custom(<<"one">>, Single, undefined),
+              ldclient_event:new_custom(<<"two">>, Multi, undefined),
+              ldclient_event:new_identify(Single), ldclient_event:new_identify(Multi)],
+    {Actual, _} = send_await_events(Events, #{flush => true}, omit),
+    [#{<<"kind">> := <<"custom">>}, #{<<"kind">> := <<"custom">>}] = Actual.
+
+omit_anonymous_disabled_by_default(_) ->
+    Context = ldclient_context:new_multi_from([ldclient_context:new(<<"c">>, <<"account">>),
+        anonymous_request(<<"req-6">>)]),
+    {Actual, _} = send_await_events([ldclient_event:new_custom(<<"three">>, Context, undefined)],
+        #{flush => true}),
+    [#{<<"kind">> := <<"index">>, <<"context">> := Indexed}, #{<<"kind">> := <<"custom">>}] = Actual,
+    #{<<"kind">> := <<"multi">>, <<"account">> := _, <<"request">> := _} = Indexed.
+
+omit_anonymous_keeps_feature_and_summary(_) ->
+    Flag = ldclient_flag:new(get_simple_flag_track()),
+    Event = ldclient_event:new_flag_eval(0, true, false, anonymous_request(<<"req-7">>), target_match, Flag),
+    {Actual, _} = send_await_events([Event], #{flush => true}, omit),
+    %% No index event, but evaluation and summary data still carry the anonymous context.
+    [
+        #{<<"kind">> := <<"summary">>, <<"features">> := #{<<"abc">> := #{
+            <<"counters">> := [#{<<"count">> := 1}], <<"contextKinds">> := [<<"request">>]}}},
+        #{<<"kind">> := <<"feature">>, <<"context">> := #{<<"kind">> := <<"request">>, <<"key">> := <<"req-7">>}}
+    ] = Actual.
+
+omit_anonymous_keeps_non_anonymous(_) ->
+    Single = ldclient_context:new(<<"d">>, <<"account">>),
+    Multi = ldclient_context:new_multi_from([ldclient_context:new(<<"e">>, <<"account">>),
+        ldclient_context:new(<<"us2">>, <<"site">>)]),
+    Events = [ldclient_event:new_custom(<<"four">>, Single, undefined),
+              ldclient_event:new_custom(<<"five">>, Multi, undefined),
+              ldclient_event:new_identify(ldclient_context:new(<<"f">>, <<"account">>))],
+    {Actual, _} = send_await_events(Events, #{flush => true}, omit),
+    [
+        #{<<"kind">> := <<"index">>, <<"context">> := #{<<"kind">> := <<"account">>, <<"key">> := <<"d">>}},
+        #{<<"kind">> := <<"custom">>, <<"key">> := <<"four">>},
+        #{<<"kind">> := <<"index">>, <<"context">> := #{<<"kind">> := <<"multi">>,
+            <<"account">> := #{<<"key">> := <<"e">>}, <<"site">> := #{<<"key">> := <<"us2">>}}},
+        #{<<"kind">> := <<"custom">>, <<"key">> := <<"five">>},
+        #{<<"kind">> := <<"identify">>, <<"context">> := #{<<"kind">> := <<"account">>, <<"key">> := <<"f">>}}
+    ] = Actual.
+
+omit_anonymous_invalid_option_uses_default(_) ->
+    %% A non-boolean option must not crash the event server; it behaves as false.
+    Context = ldclient_context:new_multi_from([ldclient_context:new(<<"g">>, <<"account">>),
+        anonymous_request(<<"req-8">>)]),
+    Events = [ldclient_event:new_custom(<<"six">>, Context, undefined), ldclient_event:new_identify(Context)],
+    {Actual, _} = send_await_events(Events, #{flush => true}, omit_invalid),
+    [
+        #{<<"kind">> := <<"index">>, <<"context">> := #{<<"request">> := _}},
+        #{<<"kind">> := <<"custom">>},
+        #{<<"kind">> := <<"identify">>, <<"context">> := #{<<"request">> := _}}
+    ] = Actual.
 
 add_identify_events(_) ->
     Event1 = ldclient_event:new_identify(ldclient_context:new_from_user(

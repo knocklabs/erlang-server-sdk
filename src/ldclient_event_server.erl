@@ -23,6 +23,7 @@
     flush_interval := pos_integer(),
     timer_ref := reference(),
     offline := boolean(),
+    omit_anonymous_contexts := boolean(),
     send_events := boolean()
 }.
 
@@ -115,6 +116,7 @@ init([Tag]) ->
         flush_interval => FlushInterval,
         timer_ref => TimerRef,
         offline => OfflineMode,
+        omit_anonymous_contexts => ldclient_config:get_value(Tag, omit_anonymous_contexts),
         send_events => SendEvents
     },
     {ok, State}.
@@ -131,8 +133,9 @@ handle_call(_Request, _From, #{offline := true} = State) ->
     {reply, ok, State};
 handle_call(_Request, _From, #{send_events := false} = State) ->
     {reply, ok, State};
-handle_call({add_event, Event, Tag, Options}, _From, #{events := Events, summary_event := SummaryEvent, capacity := Capacity} = State) ->
-    {NewEvents, NewSummaryEvent} = add_event(Tag, Event, Options, Events, SummaryEvent, Capacity),
+handle_call({add_event, Event, Tag, Options}, _From, #{omit_anonymous_contexts := Omit} = State) ->
+    IndexContext = indexable_context(maps:get(context, Event), Omit),
+    {NewEvents, NewSummaryEvent} = add_event(Tag, Event, Options, IndexContext, State),
     {reply, ok, State#{events := NewEvents, summary_event := NewSummaryEvent}};
 handle_call({flush, Tag}, _From, #{events := Events, summary_event := SummaryEvent, flush_interval := FlushInterval, timer_ref := TimerRef} = State) ->
     _ = erlang:cancel_timer(TimerRef),
@@ -165,29 +168,46 @@ code_change(_OldVsn, State, _Extra) ->
 %% Internal functions
 %%===================================================================
 
+%% Filter before deduplication, leaving the original context on evaluation and custom events.
+-spec indexable_context(ldclient_context:context(), boolean()) -> ldclient_context:context() | undefined.
+indexable_context(Context, false) -> Context;
+indexable_context(#{kind := <<"multi">>} = Context, true) ->
+    Remaining = maps:filter(fun(_, #{anonymous := true}) -> false; (_, _) -> true end, Context),
+    case ldclient_context:get_kinds(Remaining) of
+        [] -> undefined;
+        [Kind] -> (maps:get(Kind, Remaining))#{kind => Kind};
+        _ -> Remaining
+    end;
+indexable_context(#{anonymous := true}, true) -> undefined;
+indexable_context(Context, true) -> Context.
+
 -spec add_event(
     Tag :: atom(),
     Event :: ldclient_event:event(),
     Options :: options(),
-    Events :: [ldclient_event:event()],
-    SummaryEvent :: summary_event(),
-    Capacity :: pos_integer()
+    IndexContext :: ldclient_context:context() | undefined,
+    State :: state()
 ) ->
     {[ldclient_event:event()], summary_event()}.
-add_event(Tag, #{type := feature_request, context := Context, timestamp := Timestamp} = Event, Options, Events, SummaryEvent, Capacity) ->
+add_event(Tag, #{type := feature_request, timestamp := Timestamp} = Event, Options, IndexContext,
+          #{events := Events, summary_event := SummaryEvent, capacity := Capacity}) ->
     AddFull = should_add_full_event(Event),
     AddDebug = should_add_debug_event(Event, Tag),
     NewSummaryEvent = add_feature_request_event(Event, SummaryEvent),
-    EventsWithIndex = maybe_add_index_event(Tag, Context, Timestamp, Events, Capacity),
+    EventsWithIndex = maybe_add_index_event(Tag, IndexContext, Timestamp, Events, Capacity),
     EventsWithFeature = maybe_add_feature_request_full_fidelity(AddFull, Event, Options, EventsWithIndex, Capacity),
     NewEvents = maybe_add_debug_event(AddDebug, Event, Options, EventsWithFeature, Capacity),
     {NewEvents, NewSummaryEvent};
-add_event(Tag, #{type := identify, context := Context} = Event, _Options, Events, SummaryEvent, Capacity) ->
-    % Notice the context, but do not conditionally add the index event.
-    ldclient_context_cache:notice_context(Tag, Context),
-    {add_raw_event(Event, Events, Capacity), SummaryEvent};
-add_event(Tag, #{type := custom, context := Context, timestamp := Timestamp} = Event, _Options, Events, SummaryEvent, Capacity) ->
-    EventsWithIndex = maybe_add_index_event(Tag, Context, Timestamp, Events, Capacity),
+add_event(_Tag, #{type := identify}, _Options, undefined, #{events := Events, summary_event := SummaryEvent}) ->
+    {Events, SummaryEvent};
+add_event(Tag, #{type := identify} = Event, _Options, IndexContext,
+          #{events := Events, summary_event := SummaryEvent, capacity := Capacity}) ->
+    %% An identify event also marks its filtered context as indexed.
+    ldclient_context_cache:notice_context(Tag, IndexContext),
+    {add_raw_event(Event#{context := IndexContext}, Events, Capacity), SummaryEvent};
+add_event(Tag, #{type := custom, timestamp := Timestamp} = Event, _Options, IndexContext,
+          #{events := Events, summary_event := SummaryEvent, capacity := Capacity}) ->
+    EventsWithIndex = maybe_add_index_event(Tag, IndexContext, Timestamp, Events, Capacity),
     {add_raw_event(Event, EventsWithIndex, Capacity), SummaryEvent}.
 
 -spec add_raw_event(ldclient_event:event(), [ldclient_event:event()], pos_integer()) ->
@@ -278,8 +298,9 @@ maybe_add_feature_request_full_fidelity(true, Event, _Options, Events, Capacity)
 maybe_add_feature_request_full_fidelity(false, _Event, _Options, Events, _Capacity) ->
     Events.
 
--spec maybe_add_index_event(atom(), ldclient_context:context(), non_neg_integer(), [ldclient_event:event()], pos_integer()) ->
+-spec maybe_add_index_event(atom(), ldclient_context:context() | undefined, non_neg_integer(), [ldclient_event:event()], pos_integer()) ->
     [ldclient_event:event()].
+maybe_add_index_event(_Tag, undefined, _Timestamp, Events, _Capacity) -> Events;
 maybe_add_index_event(Tag, Context, Timestamp, Events, Capacity) ->
     case ldclient_context_cache:notice_context(Tag, Context) of
         true -> Events;

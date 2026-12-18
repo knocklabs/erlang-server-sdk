@@ -22,6 +22,7 @@
     events_flush_interval => pos_integer(),
     events_dispatcher => atom(),
     context_keys_capacity => pos_integer(),
+    omit_anonymous_contexts => boolean(),
     private_attributes => ldclient_config:private_attributes(),
     stream => boolean(),
     polling_interval => pos_integer(),
